@@ -71,6 +71,43 @@ def _supports_reasoning_effort(model: str) -> bool:
     return major > 4 or (major == 4 and len(minor) == 1 and int(minor) >= 5)
 
 
+def _object_root(schema: dict[str, Any]) -> dict[str, Any]:
+    """Make a tool's parameters an object at the root, as xAI requires.
+
+    A tool whose schema is a union (`vol.Any`) converts to `anyOf`/`oneOf` at the
+    root, and xAI refuses the whole request for it ("tool parameter root must be
+    an object type"), so one such tool from Home Assistant's Assist API broke
+    every conversation. The union's object branches become one object: every
+    property any of them has, required only where all of them require it (the
+    model may take either shape). Branches that aren't objects (a bare string,
+    null) are dropped: tool arguments are always an object.
+    """
+    union = schema.get("anyOf") or schema.get("oneOf")
+    if not union:
+        return schema
+    branches = [_object_root(branch) for branch in union]
+    objects = [
+        branch
+        for branch in branches
+        if branch.get("type") == "object" or "properties" in branch
+    ]
+    properties: dict[str, Any] = dict(schema.get("properties") or {})
+    for branch in objects:
+        for name, prop in (branch.get("properties") or {}).items():
+            properties.setdefault(name, prop)
+    required = [
+        name
+        for name in (objects[0].get("required") or [] if objects else [])
+        if all(name in (branch.get("required") or []) for branch in objects)
+    ]
+    merged: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        merged["required"] = required
+    if description := schema.get("description"):
+        merged["description"] = description
+    return merged
+
+
 def _format_tool(
     tool: llm.Tool, custom_serializer: Callable[[Any], Any] | None
 ) -> dict[str, Any]:
@@ -79,7 +116,7 @@ def _format_tool(
         "type": "function",
         "name": tool.name,
         "description": tool.description or "",
-        "parameters": _convert_schema(tool.parameters, custom_serializer),
+        "parameters": _object_root(_convert_schema(tool.parameters, custom_serializer)),
     }
 
 

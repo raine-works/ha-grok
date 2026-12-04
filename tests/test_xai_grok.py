@@ -218,6 +218,68 @@ async def test_conversation_tool_call_and_reasoning(
     assert json.loads(output["output"])["data"] == {"echoed": "ping"}
 
 
+class ScheduleTool(llm.Tool):
+    """Tool whose parameters are a union, like Home Assistant 2026.12's schedule."""
+
+    name = "schedule"
+    description = "Run a command later"
+    parameters = vol.Schema(
+        vol.Any(
+            {vol.Required("command"): str, vol.Optional("delay"): int},
+            {vol.Required("command"): str, vol.Required("time"): str},
+            None,
+        )
+    )
+
+    async def async_call(self, hass, tool_input, llm_context):
+        """Call the tool."""
+        return llm.ToolResult(data={})
+
+
+class ScheduleAPI(llm.API):
+    """LLM API exposing the schedule tool."""
+
+    async def async_get_api_instance(self, llm_context):
+        """Return the instance."""
+        return llm.APIInstance(
+            api=self, api_prompt="", llm_context=llm_context, tools=[ScheduleTool()]
+        )
+
+
+async def test_union_tool_parameters_become_one_object(
+    hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry
+) -> None:
+    """xAI refuses a tool whose parameters' root is a union: it gets one object."""
+    llm.async_register_api(hass, ScheduleAPI(hass=hass, id="sched_api", name="S"))
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["sched_api"]},
+    )
+    await hass.async_block_till_done()
+    fake_xai.response_scripts.append(_text_script("Sure."))
+
+    await conversation.async_converse(
+        hass,
+        "turn the lights off in an hour",
+        None,
+        Context(),
+        agent_id=_entity_id(hass, "conversation", setup_entry.entry_id),
+    )
+
+    (request,) = fake_xai.response_requests
+    parameters = request["tools"][0]["parameters"]
+    assert "anyOf" not in parameters
+    assert "oneOf" not in parameters
+    assert parameters["type"] == "object"
+    assert parameters["properties"] == {
+        "command": {"type": "string"},
+        "delay": {"type": "integer"},
+        "time": {"type": "string"},
+    }
+    # Required only where every shape requires it
+    assert parameters["required"] == ["command"]
+
+
 async def test_tts_streams_and_prewarms(
     hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry
 ) -> None:
