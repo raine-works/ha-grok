@@ -2,6 +2,8 @@
 
 The Grok conversation agent answers through xAI's Responses API over server-sent events. Text reaches Home Assistant token by token, and tools run as soon as the model asks for them. A stable prompt cache key (the config entry's ID) keeps the system prompt and tool list in xAI's prompt cache across conversations.
 
+xAI accepts a tool only when its parameters are an object at the root. Some of Home Assistant's tools take one of several shapes (a union), and xAI refuses the whole request for one of them, so the integration sends a union as one object: every property any shape has, required only where every shape requires it.
+
 It supports every language Home Assistant sends it.
 
 ## Options
