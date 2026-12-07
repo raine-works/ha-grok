@@ -8,10 +8,11 @@ from unittest.mock import patch
 
 from homeassistant.components import ai_task, conversation, media_source, stt
 from homeassistant.components.tts import TTSAudioRequest
-from homeassistant.config_entries import SOURCE_USER
+from homeassistant.config_entries import SOURCE_REAUTH, SOURCE_USER, ConfigEntryState
 from homeassistant.const import CONF_API_KEY, CONF_LLM_HASS_API
 from homeassistant.core import Context, HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, entity_registry as er, llm
 import probatio as vol
 import pytest
@@ -116,6 +117,68 @@ async def test_config_flow(hass: HomeAssistant, fake_xai: FakeXai) -> None:
     assert entry.options[CONF_VOICE] == "rex"
     assert CONF_LLM_HASS_API not in entry.options
     await hass.async_block_till_done()
+
+
+async def test_setup_rejected_key_starts_reauth(
+    hass: HomeAssistant, fake_xai: FakeXai, config_entry: MockConfigEntry
+) -> None:
+    """A rejected key fails setup and starts reauth; the right key reloads it."""
+    hass.config_entries.async_update_entry(config_entry, data={CONF_API_KEY: "revoked"})
+    assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    assert config_entry.state is ConfigEntryState.SETUP_ERROR
+
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["context"]["source"] == SOURCE_REAUTH
+    assert flow["context"]["entry_id"] == config_entry.entry_id
+    assert flow["step_id"] == "user"
+
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_API_KEY: "still-wrong"}
+    )
+    assert result["errors"] == {"base": "invalid_auth"}
+
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {CONF_API_KEY: API_KEY}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    await hass.async_block_till_done()
+    assert config_entry.data[CONF_API_KEY] == API_KEY
+    assert config_entry.state is ConfigEntryState.LOADED
+
+
+async def test_setup_api_error_retries(
+    hass: HomeAssistant, fake_xai: FakeXai, config_entry: MockConfigEntry
+) -> None:
+    """Another API error retries setup, truncates the body and hides the key."""
+    fake_xai.models_error = (500, "x" * 2000)
+    assert not await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert config_entry.state is ConfigEntryState.SETUP_RETRY
+    assert not hass.config_entries.flow.async_progress()
+    assert config_entry.reason is not None
+    assert "500" in config_entry.reason
+    assert "x" * 500 in config_entry.reason
+    assert "x" * 501 not in config_entry.reason
+    assert API_KEY not in config_entry.reason
+
+
+async def test_config_flow_cannot_connect(
+    hass: HomeAssistant, fake_xai: FakeXai
+) -> None:
+    """An API error in the user step shows cannot_connect and creates nothing."""
+    fake_xai.models_error = (500, "Internal error")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: API_KEY}
+    )
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert not hass.config_entries.async_entries(DOMAIN)
 
 
 async def test_conversation_streams_text(
@@ -466,6 +529,49 @@ async def test_ai_task_generate_data(
             {"type": "input_image", "image_url": "data:image/png;base64,cG5nLWJ5dGVz"},
         ],
     }
+
+
+@pytest.mark.parametrize(
+    ("name", "mime_type", "create", "message"),
+    [
+        ("missing.png", "image/png", False, "does not exist"),
+        ("notes.txt", "text/plain", True, "is not an image"),
+        ("unknown", None, True, "is not an image"),
+    ],
+)
+async def test_ai_task_rejects_bad_attachments(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    tmp_path: Path,
+    name: str,
+    mime_type: str | None,
+    create: bool,
+    message: str,
+) -> None:
+    """A missing or non-image attachment fails before anything is sent to xAI."""
+    entity_id = _entity_id(hass, "ai_task", f"{setup_entry.entry_id}_ai_task")
+    path = tmp_path / name
+    if create:
+        path.write_bytes(b"not an image")
+
+    with (
+        patch(
+            "homeassistant.components.media_source.async_resolve_media",
+            return_value=media_source.PlayMedia(
+                url=f"http://example/{name}", mime_type=mime_type, path=path
+            ),
+        ),
+        pytest.raises(HomeAssistantError, match=message),
+    ):
+        await ai_task.async_generate_data(
+            hass,
+            task_name="Attachment",
+            entity_id=entity_id,
+            instructions="Describe this",
+            attachments=[{"media_content_id": f"media-source://media/{name}"}],
+        )
+    assert fake_xai.response_requests == []
 
 
 async def test_ai_task_generate_image(

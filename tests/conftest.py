@@ -31,6 +31,8 @@ class FakeXai:
         self.tts_text: list[str] = []
         self.stt_connections: list[dict[str, str]] = []
         self.stt_audio = b""
+        # When set, the model list answers with this (status, body) instead
+        self.models_error: tuple[int, str] | None = None
 
     def app(self) -> web.Application:
         """Build the application."""
@@ -61,6 +63,9 @@ class FakeXai:
 
     async def _models(self, request: web.Request) -> web.Response:
         self._check_auth(request)
+        if self.models_error is not None:
+            status, body = self.models_error
+            return web.Response(status=status, text=body)
         return web.json_response(
             {
                 "data": [
