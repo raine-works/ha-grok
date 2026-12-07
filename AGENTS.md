@@ -36,7 +36,8 @@ to text, text to speech and an AI Task entity, all streaming. It has no Python d
 
 ### Rules the code follows
 
-- All I/O is async through `XaiClient`; blocking work (audio encoding) goes through `hass.async_add_executor_job`.
+- All I/O is async through `XaiClient`; blocking work (reading and base64-encoding image attachments) goes through
+  `hass.async_add_executor_job`.
 - Setup raises `ConfigEntryAuthFailed` for a rejected key and `ConfigEntryNotReady` for other API errors; options
   changes reload the entry. xAI answers a wrong key with 400 as well as 401, which `client.py` treats as an auth error.
 - The API key is only ever sent in the `Authorization` header; error bodies from xAI are truncated to 500 characters.
