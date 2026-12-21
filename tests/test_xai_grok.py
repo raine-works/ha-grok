@@ -335,6 +335,112 @@ class ScheduleAPI(llm.API):
         )
 
 
+async def test_a_missing_api_does_not_stop_the_others(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An MCP server that's down only costs its own tools; with none left, it errors."""
+    llm.async_register_api(hass, EchoAPI(hass=hass, id="echo_api", name="Echo"))
+    agent_id = _entity_id(hass, "conversation", setup_entry.entry_id)
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["echo_api", "mcp-gone"]},
+    )
+    fake_xai.response_scripts.append(_text_script("Sure."))
+    result = await conversation.async_converse(
+        hass, "hi", None, Context(), agent_id=agent_id
+    )
+    assert result.response.speech["plain"]["speech"] == "Sure."
+    assert [tool["name"] for tool in fake_xai.response_requests[0]["tools"]] == ["echo"]
+    assert "Answering without mcp-gone" in caplog.text
+
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["mcp-gone"]},
+    )
+    result = await conversation.async_converse(
+        hass, "hi", None, Context(), agent_id=agent_id
+    )
+    assert result.response.error_code == "unknown"
+    assert len(fake_xai.response_requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("data", "sent"),
+    [
+        # Music Assistant's: the same answer twice
+        (
+            {
+                "content": [
+                    {"type": "text", "text": '{"items": [{"name": "Dreams"}]}'}
+                ],
+                "structuredContent": {"items": [{"name": "Dreams"}]},
+                "isError": False,
+            },
+            {
+                "structuredContent": {"items": [{"name": "Dreams"}]},
+                "isError": False,
+            },
+        ),
+        # Text that says something else, or a server without structured content
+        (
+            {
+                "content": [{"type": "text", "text": "Found one"}],
+                "structuredContent": {"count": 1},
+            },
+            {
+                "content": [{"type": "text", "text": "Found one"}],
+                "structuredContent": {"count": 1},
+            },
+        ),
+        (
+            {"content": [{"type": "text", "text": "Not allowed"}], "isError": True},
+            {"content": [{"type": "text", "text": "Not allowed"}], "isError": True},
+        ),
+        ({"success": True}, {"success": True}),
+    ],
+)
+async def test_mcp_results_are_sent_once(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    data: dict,
+    sent: dict,
+) -> None:
+    """A tool result reaches Grok without the text copy of its structured content."""
+    llm.async_register_api(hass, EchoAPI(hass=hass, id="echo_api", name="Echo"))
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["echo_api"]},
+    )
+    call = {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "echo",
+        "arguments": '{"text": "x"}',
+    }
+    fake_xai.response_scripts.append(
+        [
+            {"type": "response.output_item.done", "item": call},
+            {"type": "response.completed", "response": {}},
+        ]
+    )
+    fake_xai.response_scripts.append(_text_script("Done."))
+    with patch.object(EchoTool, "async_call", return_value=llm.ToolResult(data=data)):
+        await conversation.async_converse(
+            hass,
+            "hi",
+            None,
+            Context(),
+            agent_id=_entity_id(hass, "conversation", setup_entry.entry_id),
+        )
+    output = fake_xai.response_requests[1]["input"][-1]
+    assert output["type"] == "function_call_output"
+    assert json.loads(output["output"]) == {"data": sent, "error": False}
+
+
 async def test_union_tool_parameters_become_one_object(
     hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry
 ) -> None:
