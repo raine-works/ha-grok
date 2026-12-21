@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, entity_registry as er, llm
 import probatio as vol
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.xai_grok.const import (
     CONF_CHAT_MODEL,
@@ -99,6 +99,8 @@ async def test_config_flow(hass: HomeAssistant, fake_xai: FakeXai) -> None:
     entry = result["result"]
     assert entry.runtime_data.models == ["grok-4.20-0309-non-reasoning", "grok-4.7"]
 
+    client = entry.runtime_data
+
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
@@ -117,6 +119,9 @@ async def test_config_flow(hass: HomeAssistant, fake_xai: FakeXai) -> None:
     assert entry.options[CONF_VOICE] == "rex"
     assert CONF_LLM_HASS_API not in entry.options
     await hass.async_block_till_done()
+    # Set up again with the new options
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is not client
 
 
 async def test_setup_rejected_key_starts_reauth(
@@ -179,6 +184,27 @@ async def test_config_flow_cannot_connect(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
     assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_reauth_sets_the_entry_up_again(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A key given again reloads a running entry, without Home Assistant objecting."""
+    client = setup_entry.runtime_data
+    result = await setup_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: API_KEY}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert setup_entry.state is ConfigEntryState.LOADED
+    assert setup_entry.runtime_data is not client
+    assert "has an update listener" not in caplog.text
 
 
 async def test_conversation_streams_text(
@@ -584,7 +610,7 @@ async def test_ai_task_generate_image(
     assert entity.supported_features & ai_task.AITaskEntityFeature.GENERATE_IMAGE
 
     with (
-        chat_session.async_get_chat_session(hass) as session,
+        chat_session.async_get_chat_session(hass, context=None) as session,
         conversation.async_get_chat_log(hass, session) as chat_log,
     ):
         result = await entity._async_generate_image(
