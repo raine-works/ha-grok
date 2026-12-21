@@ -2,6 +2,7 @@
 
 import base64
 import json
+from pathlib import Path
 from typing import Any
 
 from aiohttp import WSMsgType, web
@@ -9,7 +10,7 @@ from homeassistant.const import CONF_API_KEY
 from homeassistant.core import HomeAssistant
 from homeassistant.setup import async_setup_component
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.xai_grok import client as client_module
 from custom_components.xai_grok.config_flow import DEFAULT_OPTIONS
@@ -172,9 +173,11 @@ class FakeXai:
 
 @pytest.fixture(autouse=True)
 async def auto_enable_custom_integrations(
-    hass: HomeAssistant, enable_custom_integrations: None
+    hass: HomeAssistant, enable_custom_integrations: None, tmp_path: Path
 ) -> None:
     """Enable custom integrations and the core component conversation needs."""
+    # Text to speech makes its cache folder in /config, which must exist
+    hass.config.config_dir = str(tmp_path)
     assert await async_setup_component(hass, "homeassistant", {})
 
 
