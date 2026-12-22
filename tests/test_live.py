@@ -26,8 +26,8 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.helpers import chat_session, entity_registry as er, llm
 import probatio as vol
 import pytest
-from pytest_homeassistant_custom_component import plugins as ha_plugins
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant import plugins as ha_plugins
+from pytest_homeassistant.common import MockConfigEntry
 import pytest_socket
 
 from custom_components.xai_grok.config_flow import DEFAULT_OPTIONS
@@ -420,7 +420,7 @@ async def test_ai_task_image(hass: HomeAssistant, live_entry) -> None:
     )
     start = time.monotonic()
     with (
-        chat_session.async_get_chat_session(hass) as session,
+        chat_session.async_get_chat_session(hass, context=None) as session,
         conversation.async_get_chat_log(hass, session) as chat_log,
     ):
         result = await entity._async_generate_image(

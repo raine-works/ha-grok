@@ -8,6 +8,7 @@ from homeassistant.config_entries import (
     ConfigFlow,
     ConfigFlowResult,
     OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_API_KEY, CONF_LLM_HASS_API, CONF_PROMPT
 from homeassistant.core import callback
@@ -130,8 +131,8 @@ class XaiConfigFlow(ConfigFlow, domain=DOMAIN):
         return XaiOptionsFlow()
 
 
-class XaiOptionsFlow(OptionsFlow):
-    """xAI Grok options flow."""
+class XaiOptionsFlow(OptionsFlowWithReload):
+    """xAI Grok options flow. The entry is set up again when its options change."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None

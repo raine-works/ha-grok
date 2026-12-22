@@ -18,6 +18,8 @@ The system prompt. It can be a template. It's passed through Home Assistant's LL
 
 Which Home Assistant LLM APIs Grok may use, such as Assist. With at least one selected, the agent can control your devices, and Home Assistant marks it as supporting control. Only the entities you expose to Assist are available. With none selected, it only chats.
 
+An MCP server added to Home Assistant (its Model Context Protocol integration) is one of these too. [Music Assistant's](https://www.music-assistant.io/) lets Grok search your music, see and change what's playing, and use your favorites and playlists: turn on its MCP provider, accept the Model Context Protocol server Home Assistant then discovers (when Music Assistant runs as a Home Assistant app; otherwise add the integration with its `/mcp` address), then select it here. It works alongside Assist, not instead of it. If a server isn't there when Home Assistant starts, Grok answers without its tools until it's back, and logs a warning.
+
 ### Model
 
 The list comes from your account. The default, `grok-4.20-0309-non-reasoning`, starts answering soonest, which matters most for voice. `grok-4.7` is more capable but always reasons before it answers. You can type any other model name.

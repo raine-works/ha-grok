@@ -5,10 +5,11 @@ from typing import Literal
 from homeassistant.components import conversation
 from homeassistant.const import CONF_LLM_HASS_API, CONF_PROMPT, MATCH_ALL
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import llm
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import XaiConfigEntry
-from .const import DOMAIN
+from .const import DOMAIN, LOGGER
 from .entity import XaiLLMEntity
 
 #: No limit on concurrent requests to the entity (0): each conversation turn is its
@@ -59,6 +60,26 @@ class XaiConversationEntity(
         conversation.async_unset_agent(self.hass, self.entry)
         await super().async_will_remove_from_hass()
 
+    def _available_apis(self) -> list[str] | None:
+        """Return the chosen LLM APIs that are there now.
+
+        An MCP server that was down when Home Assistant started has no API, and
+        Home Assistant refuses the whole conversation for one that's missing. The
+        others still work, so it's left out until it's back. With none left, all
+        are returned: Home Assistant then says so, rather than Grok answering as if
+        it had never had any.
+        """
+        chosen: list[str] | None = self.entry.options.get(CONF_LLM_HASS_API)
+        if not chosen:
+            return None
+        registered = {api.id for api in llm.async_get_apis(self.hass)}
+        available = [api_id for api_id in chosen if api_id in registered]
+        if not available:
+            return chosen
+        if missing := [api_id for api_id in chosen if api_id not in registered]:
+            LOGGER.warning("Answering without %s: not available", ", ".join(missing))
+        return available
+
     async def _async_handle_message(
         self,
         user_input: conversation.ConversationInput,
@@ -73,7 +94,7 @@ class XaiConversationEntity(
         try:
             await chat_log.async_provide_llm_data(
                 user_input.as_llm_context(DOMAIN),
-                options.get(CONF_LLM_HASS_API),
+                self._available_apis(),
                 options.get(CONF_PROMPT),
                 user_input.extra_system_prompt,
             )
