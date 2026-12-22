@@ -144,6 +144,30 @@ async def _async_image_parts(
     return await hass.async_add_executor_job(encode)
 
 
+def _tool_data(data: Any) -> Any:
+    """Return a tool's result without what it says twice.
+
+    An MCP server (Music Assistant's, for one) gives its answer as
+    `structuredContent` and once more as JSON text in `content`, for older
+    clients. The model needs it once; any other content stays.
+    """
+    if not isinstance(data, dict) or "structuredContent" not in data:
+        return data
+    structured = data["structuredContent"]
+
+    def repeats(part: Any) -> bool:
+        if not isinstance(part, dict) or part.get("type") != "text":
+            return False
+        try:
+            return json.loads(part["text"]) == structured
+        except (KeyError, TypeError, ValueError):
+            return False
+
+    content = [part for part in data.get("content") or [] if not repeats(part)]
+    slim = {key: value for key, value in data.items() if key != "content"}
+    return slim | {"content": content} if content else slim
+
+
 def _convert_content(
     chat_content: Iterable[conversation.Content],
 ) -> list[dict[str, Any]]:
@@ -154,7 +178,7 @@ def _convert_content(
         if isinstance(content, conversation.ToolResultContent):
             # Before 2026.x the result was a plain dict in `tool_result`
             if (result := getattr(content, "result", None)) is not None:
-                output = {"data": result.data, "error": result.error}
+                output = {"data": _tool_data(result.data), "error": result.error}
             else:
                 output = content.tool_result
             items.append(

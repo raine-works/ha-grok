@@ -22,3 +22,5 @@ combine-as-imports = true
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+# respx imports httpx before Home Assistant can alias it to httpx2
+addopts = "-p no:respx"

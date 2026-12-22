@@ -16,7 +16,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import chat_session, entity_registry as er, llm
 import probatio as vol
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.xai_grok.const import (
     CONF_CHAT_MODEL,
@@ -99,6 +99,8 @@ async def test_config_flow(hass: HomeAssistant, fake_xai: FakeXai) -> None:
     entry = result["result"]
     assert entry.runtime_data.models == ["grok-4.20-0309-non-reasoning", "grok-4.7"]
 
+    client = entry.runtime_data
+
     result = await hass.config_entries.options.async_init(entry.entry_id)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
@@ -117,6 +119,9 @@ async def test_config_flow(hass: HomeAssistant, fake_xai: FakeXai) -> None:
     assert entry.options[CONF_VOICE] == "rex"
     assert CONF_LLM_HASS_API not in entry.options
     await hass.async_block_till_done()
+    # Set up again with the new options
+    assert entry.state is ConfigEntryState.LOADED
+    assert entry.runtime_data is not client
 
 
 async def test_setup_rejected_key_starts_reauth(
@@ -179,6 +184,27 @@ async def test_config_flow_cannot_connect(
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {"base": "cannot_connect"}
     assert not hass.config_entries.async_entries(DOMAIN)
+
+
+async def test_reauth_sets_the_entry_up_again(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A key given again reloads a running entry, without Home Assistant objecting."""
+    client = setup_entry.runtime_data
+    result = await setup_entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_API_KEY: API_KEY}
+    )
+    await hass.async_block_till_done()
+
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "reauth_successful"
+    assert setup_entry.state is ConfigEntryState.LOADED
+    assert setup_entry.runtime_data is not client
+    assert "has an update listener" not in caplog.text
 
 
 async def test_conversation_streams_text(
@@ -307,6 +333,112 @@ class ScheduleAPI(llm.API):
         return llm.APIInstance(
             api=self, api_prompt="", llm_context=llm_context, tools=[ScheduleTool()]
         )
+
+
+async def test_a_missing_api_does_not_stop_the_others(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An MCP server that's down only costs its own tools; with none left, it errors."""
+    llm.async_register_api(hass, EchoAPI(hass=hass, id="echo_api", name="Echo"))
+    agent_id = _entity_id(hass, "conversation", setup_entry.entry_id)
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["echo_api", "mcp-gone"]},
+    )
+    fake_xai.response_scripts.append(_text_script("Sure."))
+    result = await conversation.async_converse(
+        hass, "hi", None, Context(), agent_id=agent_id
+    )
+    assert result.response.speech["plain"]["speech"] == "Sure."
+    assert [tool["name"] for tool in fake_xai.response_requests[0]["tools"]] == ["echo"]
+    assert "Answering without mcp-gone" in caplog.text
+
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["mcp-gone"]},
+    )
+    result = await conversation.async_converse(
+        hass, "hi", None, Context(), agent_id=agent_id
+    )
+    assert result.response.error_code == "unknown"
+    assert len(fake_xai.response_requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("data", "sent"),
+    [
+        # Music Assistant's: the same answer twice
+        (
+            {
+                "content": [
+                    {"type": "text", "text": '{"items": [{"name": "Dreams"}]}'}
+                ],
+                "structuredContent": {"items": [{"name": "Dreams"}]},
+                "isError": False,
+            },
+            {
+                "structuredContent": {"items": [{"name": "Dreams"}]},
+                "isError": False,
+            },
+        ),
+        # Text that says something else, or a server without structured content
+        (
+            {
+                "content": [{"type": "text", "text": "Found one"}],
+                "structuredContent": {"count": 1},
+            },
+            {
+                "content": [{"type": "text", "text": "Found one"}],
+                "structuredContent": {"count": 1},
+            },
+        ),
+        (
+            {"content": [{"type": "text", "text": "Not allowed"}], "isError": True},
+            {"content": [{"type": "text", "text": "Not allowed"}], "isError": True},
+        ),
+        ({"success": True}, {"success": True}),
+    ],
+)
+async def test_mcp_results_are_sent_once(
+    hass: HomeAssistant,
+    fake_xai: FakeXai,
+    setup_entry: MockConfigEntry,
+    data: dict,
+    sent: dict,
+) -> None:
+    """A tool result reaches Grok without the text copy of its structured content."""
+    llm.async_register_api(hass, EchoAPI(hass=hass, id="echo_api", name="Echo"))
+    hass.config_entries.async_update_entry(
+        setup_entry,
+        options={**setup_entry.options, CONF_LLM_HASS_API: ["echo_api"]},
+    )
+    call = {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "echo",
+        "arguments": '{"text": "x"}',
+    }
+    fake_xai.response_scripts.append(
+        [
+            {"type": "response.output_item.done", "item": call},
+            {"type": "response.completed", "response": {}},
+        ]
+    )
+    fake_xai.response_scripts.append(_text_script("Done."))
+    with patch.object(EchoTool, "async_call", return_value=llm.ToolResult(data=data)):
+        await conversation.async_converse(
+            hass,
+            "hi",
+            None,
+            Context(),
+            agent_id=_entity_id(hass, "conversation", setup_entry.entry_id),
+        )
+    output = fake_xai.response_requests[1]["input"][-1]
+    assert output["type"] == "function_call_output"
+    assert json.loads(output["output"]) == {"data": sent, "error": False}
 
 
 async def test_union_tool_parameters_become_one_object(
@@ -584,7 +716,7 @@ async def test_ai_task_generate_image(
     assert entity.supported_features & ai_task.AITaskEntityFeature.GENERATE_IMAGE
 
     with (
-        chat_session.async_get_chat_session(hass) as session,
+        chat_session.async_get_chat_session(hass, context=None) as session,
         conversation.async_get_chat_log(hass, session) as chat_log,
     ):
         result = await entity._async_generate_image(
