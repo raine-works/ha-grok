@@ -6,7 +6,9 @@ Speech to text and text to speech need an API key with Voice access. Create or e
 
 ## Invalid API key
 
-Home Assistant checks the key when the integration loads, and asks you to re-authenticate if xAI rejects it. Enter a new key. If the key is revoked while the integration is running, requests fail with "xAI rejected the API key": reload the integration to be asked for a new one.
+Home Assistant checks the key when the integration loads, and again when xAI refuses a request because of it, and asks you to re-authenticate if xAI rejects it. Enter a new key.
+
+If requests fail with "xAI rejected the API key" and you aren't asked for a new one, the key works but lacks access to that feature: see [Voice access](#voice-access).
 
 ## The model list is short
 

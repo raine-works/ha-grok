@@ -39,6 +39,7 @@ to text, text to speech and an AI Task entity, all streaming. It has no Python d
 - All I/O is async through `XaiClient`; blocking work (reading and base64-encoding image attachments) goes through
   `hass.async_add_executor_job`.
 - Setup raises `ConfigEntryAuthFailed` for a rejected key and `ConfigEntryNotReady` for other API errors; options
-  changes reload the entry. xAI answers a wrong key with 400 as well as 401, which `client.py` treats as an auth error.
+  changes reload the entry. A request refused later has the client check the key (`_async_check_key`), which starts reauth
+  only if the model list is refused too: a key without Voice access is refused like a revoked one. xAI answers a wrong key with 400 as well as 401, which `client.py` treats as an auth error.
 - The API key is only ever sent in the `Authorization` header; error bodies from xAI are truncated to 500 characters.
 - Live tests in `tests/test_live.py` cost real money: never make them required.
