@@ -1,7 +1,7 @@
 """Thin async client for the xAI API, built on Home Assistant's aiohttp session."""
 
 import asyncio
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 import json
 from typing import Any
 
@@ -49,6 +49,11 @@ class XaiClient:
         self._headers = {"Authorization": f"Bearer {api_key}"}
         self.models: list[str] = []
         self.voices: list[dict[str, str]] = []
+        #: Called when a request fails because xAI no longer accepts the key. Not set
+        #: while the entry is being set up or a new key is tried, which report it
+        #: themselves.
+        self.on_key_rejected: Callable[[], None] | None = None
+        self._key_check: asyncio.Task[None] | None = None
         self._tts_last_params: dict[str, str] | None = None
         self._tts_warm: (
             tuple[dict[str, str], asyncio.Task[aiohttp.ClientWebSocketResponse]] | None
@@ -62,8 +67,34 @@ class XaiClient:
         body = (await resp.text())[:500]
         # xAI answers a wrong key with 400 rather than 401
         if resp.status in (401, 403) or "Incorrect API key" in body:
+            self._async_check_key()
             raise XaiAuthError(f"xAI rejected the API key ({resp.status}): {body}")
         raise XaiError(f"xAI API error {resp.status}: {body}")
+
+    @callback
+    def _async_check_key(self) -> None:
+        """Find out, in the background, whether a refused request means a dead key.
+
+        A valid key without access to a feature (Voice) is refused like a revoked one,
+        and only a revoked one needs replacing: the model list tells them apart.
+        """
+        if self.on_key_rejected is None or self._key_check is not None:
+            return
+
+        async def _check() -> None:
+            try:
+                await self.async_list_models()
+            except XaiAuthError:
+                if self.on_key_rejected is not None:
+                    self.on_key_rejected()
+            except XaiError as err:
+                LOGGER.debug("Could not check the API key: %s", err)
+            finally:
+                self._key_check = None
+
+        self._key_check = self._hass.async_create_background_task(
+            _check(), name="xai_grok_check_key", eager_start=False
+        )
 
     async def _get_json(self, path: str) -> dict[str, Any]:
         try:
@@ -166,10 +197,12 @@ class XaiClient:
                     f"{WS_BASE}{path}", params=params, headers=self._headers
                 )
         except aiohttp.WSServerHandshakeError as err:
+            # The handshake error has no body, and a wrong key is reported as 400
+            # like any bad parameter, so that's checked too
+            if err.status in (400, 401, 403):
+                self._async_check_key()
             if err.status in (401, 403):
                 raise XaiAuthError(f"xAI rejected the API key ({err.status})") from err
-            # The handshake error has no body, and a wrong key is reported as
-            # 400 like any bad parameter; setup has already verified the key.
             raise XaiError(
                 f"xAI refused the {path} connection ({err.status}): {err.message}"
             ) from err
@@ -252,5 +285,8 @@ class XaiClient:
 
     @callback
     def async_close(self) -> None:
-        """Release any pre-opened connection."""
+        """Release any pre-opened connection and stop checking the key."""
+        self.on_key_rejected = None
+        if self._key_check is not None:
+            self._key_check.cancel()
         self._expire_warm()

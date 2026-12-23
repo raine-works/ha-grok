@@ -207,6 +207,83 @@ async def test_reauth_sets_the_entry_up_again(
     assert "has an update listener" not in caplog.text
 
 
+async def _chat(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    await conversation.async_converse(
+        hass,
+        "hi",
+        None,
+        Context(),
+        agent_id=_entity_id(hass, "conversation", entry.entry_id),
+    )
+
+
+async def _transcribe(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    async def audio() -> AsyncGenerator[bytes]:
+        yield b"\x01\x02"
+
+    result = await (
+        hass.data["stt"]
+        .get_entity(_entity_id(hass, "stt", f"{entry.entry_id}_stt"))
+        .async_process_audio_stream(
+            stt.SpeechMetadata(
+                language="en",
+                format=stt.AudioFormats.WAV,
+                codec=stt.AudioCodecs.PCM,
+                bit_rate=stt.AudioBitRates.BITRATE_16,
+                sample_rate=stt.AudioSampleRates.SAMPLERATE_16000,
+                channel=stt.AudioChannels.CHANNEL_MONO,
+            ),
+            audio(),
+        )
+    )
+    assert result.result is stt.SpeechResultState.ERROR
+
+
+async def _speak(hass: HomeAssistant, entry: MockConfigEntry) -> None:
+    entity = hass.data["tts"].get_entity(
+        _entity_id(hass, "tts", f"{entry.entry_id}_tts")
+    )
+    with pytest.raises(HomeAssistantError):
+        await entity.async_get_tts_audio("Hi", "en", {})
+
+
+@pytest.mark.parametrize("use", [_chat, _transcribe, _speak])
+async def test_key_revoked_while_running_starts_reauth(
+    hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry, use
+) -> None:
+    """The first request a revoked key fails asks for a new one, only once."""
+    fake_xai.api_key = "another-key"
+    for _ in range(2):
+        await use(hass, setup_entry)
+        await hass.async_block_till_done(wait_background_tasks=True)
+
+    (flow,) = hass.config_entries.flow.async_progress()
+    assert flow["context"]["source"] == SOURCE_REAUTH
+    assert flow["context"]["entry_id"] == setup_entry.entry_id
+
+
+@pytest.mark.parametrize("use", [_transcribe, _speak])
+async def test_key_without_voice_access_starts_no_reauth(
+    hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry, use
+) -> None:
+    """A working key that's only refused a feature isn't asked for again."""
+    fake_xai.voice_access = False
+    await use(hass, setup_entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not hass.config_entries.flow.async_progress()
+
+
+async def test_failed_key_check_starts_no_reauth(
+    hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry
+) -> None:
+    """When xAI can't say whether the key works, nothing is asked."""
+    fake_xai.voice_access = False
+    fake_xai.models_error = (500, "Internal error")
+    await _speak(hass, setup_entry)
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not hass.config_entries.flow.async_progress()
+
+
 async def test_conversation_streams_text(
     hass: HomeAssistant, fake_xai: FakeXai, setup_entry: MockConfigEntry
 ) -> None:

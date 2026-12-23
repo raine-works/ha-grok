@@ -34,6 +34,9 @@ class FakeXai:
         self.stt_audio = b""
         # When set, the model list answers with this (status, body) instead
         self.models_error: tuple[int, str] | None = None
+        # The key the API accepts, and whether it has Voice access
+        self.api_key = API_KEY
+        self.voice_access = True
 
     def app(self) -> web.Application:
         """Build the application."""
@@ -47,9 +50,13 @@ class FakeXai:
         app.router.add_get("/v1/stt", self._stt_ws)
         return app
 
-    @staticmethod
-    def _check_auth(request: web.Request) -> None:
-        if request.headers.get("Authorization") != f"Bearer {API_KEY}":
+    def _check_voice(self, request: web.Request) -> None:
+        self._check_auth(request)
+        if not self.voice_access:
+            raise web.HTTPForbidden(text="No Voice access")
+
+    def _check_auth(self, request: web.Request) -> None:
+        if request.headers.get("Authorization") != f"Bearer {self.api_key}":
             # The real API reports a wrong key as 400, not 401
             raise web.HTTPBadRequest(
                 text=json.dumps(
@@ -101,7 +108,7 @@ class FakeXai:
         return response
 
     async def _tts_rest(self, request: web.Request) -> web.Response:
-        self._check_auth(request)
+        self._check_voice(request)
         self.tts_requests.append(await request.json())
         return web.Response(body=b"rest-audio", content_type="audio/mpeg")
 
@@ -120,7 +127,7 @@ class FakeXai:
         )
 
     async def _tts_ws(self, request: web.Request) -> web.WebSocketResponse:
-        self._check_auth(request)
+        self._check_voice(request)
         self.tts_connections.append(dict(request.query))
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -137,7 +144,7 @@ class FakeXai:
         return ws
 
     async def _stt_ws(self, request: web.Request) -> web.WebSocketResponse:
-        self._check_auth(request)
+        self._check_voice(request)
         self.stt_connections.append(dict(request.query))
         ws = web.WebSocketResponse()
         await ws.prepare(request)

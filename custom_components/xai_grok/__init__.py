@@ -39,6 +39,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: XaiConfigEntry) -> bool:
 
     entry.runtime_data = client
     entry.async_on_unload(client.async_close)
+    # From here on, a key xAI stops accepting asks for a new one
+    client.on_key_rejected = lambda: entry.async_start_reauth(hass)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

@@ -4,7 +4,7 @@ The *AI Task* entity works with the `ai_task.generate_data` and `ai_task.generat
 
 ## Generate data
 
-It uses the model selected in the options. With a `structure`, the answer comes back as data in that shape; if xAI's answer isn't valid JSON, the task fails. Image attachments (camera snapshots, media) are sent along. Other file types are rejected.
+It uses the model, reasoning effort, web search and X search selected in the [options](setup.md#options), but not the Instructions or Control Home Assistant. With a `structure`, the answer comes back as data in that shape; if xAI's answer isn't valid JSON, the task fails. Image attachments (camera snapshots, media) are sent along. Other file types are rejected.
 
 ## Generate image
 
