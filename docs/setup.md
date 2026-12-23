@@ -8,7 +8,7 @@
    [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=xai_grok)
 3. Enter the API key. Home Assistant checks it by listing the models on your account.
 
-The same key can't be added twice. If xAI rejects the key later, Home Assistant asks you to re-authenticate with a new one.
+The same key can't be added twice. If xAI rejects the key when the integration next loads (a restart or a reload), Home Assistant asks you to re-authenticate with a new one.
 
 There are no subentries: one entry holds one key and all the options below.
 
